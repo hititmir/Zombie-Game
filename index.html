@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="mk">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Zombie Survival</title>
+<style>
+:root{
+  --bg1:#0f172a;--accent:#ff6b6b;--accent2:#06b6d4;--panel:rgba(255,255,255,0.06);--glass:rgba(255,255,255,0.03);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body {
+  font-family: Inter, Poppins, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  background: linear-gradient(180deg,#071029 0%,#0b1220 100%);
+  color:#e6eef8; display:flex; flex-direction:column; align-items:center; gap:18px; padding:18px;
+}
+#ui{width:100%;max-width:1400px;}
+h1{text-align:center;font-size:20px;margin-bottom:6px;}
+.top-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;}
+.stats{display:flex;gap:14px;align-items:center;flex-wrap:wrap;}
+.stats div{background:var(--panel);padding:8px 12px;border-radius:10px;font-weight:600;box-shadow:0 2px 10px rgba(0,0,0,0.5) inset;}
+.controls{display:flex;gap:8px}
+button{background:var(--glass);color:#e6eef8;border:1px solid rgba(255,255,255,0.06);padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:700;transition:transform .08s ease, background .12s;}
+button:hover{transform:translateY(-2px);background:var(--panel)}
+button:active{transform:translateY(0)}
+.hint{text-align:center;font-size:13px;color:#bcd7ee;margin-top:8px;}
+#game-wrap{width:100%;max-width:1400px;height:800px;background: radial-gradient(ellipse at center, rgba(255,255,255,0.02) 0%, transparent 40%);border-radius:14px;padding:12px;display:flex;justify-content:center;align-items:center;box-shadow:0 10px 40px rgba(2,6,23,0.7);position:relative;overflow:hidden;}
+canvas{width:100%;height:100%;background:linear-gradient(180deg, rgba(3,7,18,0.6), rgba(1,3,8,0.9));border-radius:10px;display:block;}
+#overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.6);z-index:50;}
+#overlay.hidden{display:none}
+#overlay-box{background:linear-gradient(180deg, rgba(8,8,20,0.9), rgba(12,12,28,0.95));padding:22px;border-radius:12px;width:320px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,0.7);}
+#overlay-box h2{margin-bottom:10px}
+#overlay-box p{margin-bottom:16px;color:#cfeafd}
+@media (max-width:700px){#game-wrap{height:70vh}h1{font-size:18px}}
+</style>
+</head>
+<body>
+<div id="ui">
+<h1>🧟‍♂️ Zombie Survival</h1>
+<div class="top-row">
+<div class="stats">
+<div>Score: <span id="score">0</span></div>
+<div>Highscore: <span id="highscore">0</span></div>
+<div>HP: <span id="hp">90</span></div> <div>Level: <span id="level">1</span></div>
+</div>
+<div class="controls">
+<button id="startBtn">Start</button>
+<button id="pauseBtn">Pause</button>
+<button id="restartBtn">Restart</button>
+</div>
+</div>
+<p class="hint">Контроли: WASD / стрелки за движење, клик за пукање.</p>
+</div>
+
+<div id="game-wrap"><canvas id="game"></canvas></div>
+
+<div id="overlay" class="hidden">
+<div id="overlay-box">
+<h2 id="overlay-title">Game Over</h2>
+<p id="overlay-msg"></p>
+<button id="overlay-restart">Play Again</button>
+</div>
+</div>
+
+<script>
+const canvas=document.getElementById("game"),ctx=canvas.getContext("2d");
+const scoreEl=document.getElementById("score"),highscoreEl=document.getElementById("highscore"),
+hpEl=document.getElementById("hp"),levelEl=document.getElementById("level"),
+startBtn=document.getElementById("startBtn"),pauseBtn=document.getElementById("pauseBtn"),
+restartBtn=document.getElementById("restartBtn"),overlay=document.getElementById("overlay"),
+overlayTitle=document.getElementById("overlay-title"),overlayMsg=document.getElementById("overlay-msg"),
+overlayRestart=document.getElementById("overlay-restart");
+
+function resizeCanvas(){const r=canvas.getBoundingClientRect();canvas.width=Math.floor(r.width*devicePixelRatio);canvas.height=Math.floor(r.height*devicePixelRatio);}
+window.addEventListener("resize",resizeCanvas); resizeCanvas();
+
+let running=false,paused=false,lastTime=0,spawnTimer=0,spawnInterval=1400,score=0,
+highscore=Number(localStorage.getItem("zombieHighscore")||0),level=1,elapsedSinceStart=0;
+
+const worldWidth = 3000*devicePixelRatio;
+const worldHeight = 2000*devicePixelRatio;
+let camX = 0, camY = 0;
+
+const player={x:canvas.width/2,y:canvas.height/2,radius:18*devicePixelRatio,speed:260,color:"#06b6d4",hp:100};
+player.weapon = {type:"pistol", damage:30, speed:650};
+
+// --- АЖУРИРАНО: КУЧЕ (ПРИДРУЖНИК) ---
+let pet = {
+    x: player.x - 50, // Почетна позиција зад играчот
+    y: player.y,
+    radius: 12 * devicePixelRatio,
+    speed: 320, // Малку побрзо од играчот за да го стигне
+    attackTimer: 0,
+    attackInterval: 400, // Атакува на секои 0.4 секунди
+    damage: 2, // <--- НАМАЛЕНО: Сега нанесува само 2 штета
+    active: true,
+    targetZombie: null // Зомби кое го напаѓа
+};
+// -----------------------------
+
+const keys={},pointer={x:0,y:0,down:false,dragging:false};
+let bullets=[],zombies=[],powerUps=[],weapons=[], props=[], explosions=[]; // <--- ДОДАДЕНО: explosions array
+
+function rand(a,b){return Math.random()*(b-a)+a;}
+highscoreEl.textContent=highscore;
+
+// --- Images ---
+const assetsToLoad = [
+    "police.png", "zombi.png", "boss.png", "ak.png", "pistol.png", "bazuka.png", "treva.png",
+    "kuka.png", "kamen.png", "drvo.png",
+    "kuce.png",
+    // НОВИ СЛИКИ
+    "kola.png", "kutija.png",
+    "explosion.png" // <--- ДОДАДЕНО: Слика за експлозија
+];
+const loadedImages = {};
+let assetsLoadedCount = 0;
+
+const grassTileSize = 128*devicePixelRatio;
+
+function loadAssets(callback) {
+    if (assetsToLoad.length === 0) {
+        callback();
+        return;
+    }
+
+    assetsToLoad.forEach(src => {
+        const img = new Image();
+        img.onload = () => {
+            assetsLoadedCount++;
+            loadedImages[src] = img;
+            if (assetsLoadedCount === assetsToLoad.length) {
+                callback();
+            }
+        };
+        img.onerror = () => {
+             console.error(`Грешка при вчитување на сликата: ${src}`);
+             assetsLoadedCount++;
+             if (assetsLoadedCount === assetsToLoad.length) {
+                callback();
+            }
+        };
+        img.src = src;
+    });
+}
+// Доделување на вчитаните слики на константите за полесен пристап
+let playerImg, zombieImg, bossImg, akImg, pistolImg, bazukaImg, grassImg;
+let houseImg, rockImg, treeImg, petImg;
+// НОВИ КОНСТАНТИ ЗА СЛИКИ
+let carExpImg, supplyCrateImg, explosionImg; // <--- ДОДАДЕНО: explosionImg
+
+function assignImages() {
+    playerImg = loadedImages["police.png"];
+    zombieImg = loadedImages["zombi.png"];
+    bossImg = loadedImages["boss.png"];
+    akImg = loadedImages["ak.png"];
+    pistolImg = loadedImages["pistol.png"];
+    bazukaImg = loadedImages["bazuka.png"];
+    grassImg = loadedImages["treva.png"];
+    
+    houseImg = loadedImages["kuka.png"];
+    rockImg = loadedImages["kamen.png"];
+    treeImg = loadedImages["drvo.png"];
+
+    petImg = loadedImages["kuce.png"];
+
+    // ДОДЕЛУВАЊЕ НОВИ СЛИКИ
+    carExpImg = loadedImages["kola.png"];
+    supplyCrateImg = loadedImages["kutija.png"];
+    explosionImg = loadedImages["explosion.png"]; // <--- ДОДАДЕНО
+}
+
+
+// --- Sounds ---
+const shootSound=new Audio("shoot.mp3");
+const hitSound=new Audio("hit.mp3");
+const powerSound=new Audio("powerup.mp3");
+const biteSound = new Audio("hit.mp3"); // Користи го истиот звук за едноставност
+// НОВ ЗВУК ЗА ЕКСПЛОЗИЈА
+const explosionSound = new Audio("explosion.mp3"); // Претпоставуваме дека имаш explosion.mp3
+
+// --- Game functions ---
+function startGame(){resetGame();running=true;paused=false;overlay.classList.add("hidden");lastTime=performance.now();requestAnimationFrame(gameLoop);}
+function resetGame(){
+    score=0;elapsedSinceStart=0;level=1;spawnInterval=1400;
+    player.hp=90;
+    
+    bullets=[];zombies=[];powerUps=[];weapons=[]; explosions=[]; // <--- РЕСЕТИРАЊЕ explosions
+    scoreEl.textContent=score;hpEl.textContent=player.hp;levelEl.textContent=level;
+    
+    // Ресетирање на позицијата на кучето
+    pet.x = player.x;
+    pet.y = player.y;
+    pet.attackTimer = 0;
+    pet.targetZombie = null;
+
+
+    // --- ДЕФИНИЦИИ НА ГОЛЕМИНИ ---
+    const safeZone = 400 * devicePixelRatio;
+
+    const treeW = 60 * devicePixelRatio;
+    const treeH = 90 * devicePixelRatio;
+    const treeR = 22 * devicePixelRatio;
+
+    const rockW = 45 * devicePixelRatio;
+    const rockH = 45 * devicePixelRatio;
+    const rockR = 18 * devicePixelRatio;
+
+    const houseW = 120 * devicePixelRatio;
+    const houseH = 120 * devicePixelRatio;
+    const houseR = 40 * devicePixelRatio;
+
+    // НОВИ ДЕФИНИЦИИ
+    const carW = 110 * devicePixelRatio;
+    const carH = 55 * devicePixelRatio;
+    const carR = 25 * devicePixelRatio;
+
+    const crateW = 35 * devicePixelRatio;
+    const crateH = 35 * devicePixelRatio;
+    const crateR = 15 * devicePixelRatio;
+
+    props = [
+        // Дрва 
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"tree", radius:treeR, img:treeImg, w:treeW, h:treeH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"tree", radius:treeR, img:treeImg, w:treeW, h:treeH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"tree", radius:treeR, img:treeImg, w:treeW, h:treeH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"tree", radius:treeR, img:treeImg, w:treeW, h:treeH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"tree", radius:treeR, img:treeImg, w:treeW, h:treeH, hp:Infinity},
+        
+        // Камења
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"rock", radius:rockR, img:rockImg, w:rockW, h:rockH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"rock", radius:rockR, img:rockImg, w:rockW, h:rockH, hp:Infinity},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"rock", radius:rockR, img:rockImg, w:rockW, h:rockR, hp:Infinity},
+
+        // Куќи
+        {x:rand(safeZone, worldWidth - safeZone), y:rand(safeZone, worldHeight - safeZone), type:"house", radius:houseR, img:houseImg, w:houseW, h:houseH, hp:Infinity},
+        {x:rand(safeZone, worldWidth - safeZone), y:rand(safeZone, worldHeight - safeZone), type:"house", radius:houseR, img:houseImg, w:houseW, h:houseH, hp:Infinity},
+
+        // НОВИ: ЕКСПЛОЗИВНА КОЛА
+        {x:rand(safeZone, worldWidth - safeZone), y:rand(safeZone, worldHeight - safeZone), type:"car_exp", radius:carR, img:carExpImg, w:carW, h:carH, hp:200, maxHp:200, isExplosive: true, expRadius: 150 * devicePixelRatio, expDamage: 200},
+        {x:rand(safeZone, worldWidth - safeZone), y:rand(safeZone, worldHeight - safeZone), type:"car_exp", radius:carR, img:carExpImg, w:carW, h:carH, hp:200, maxHp:200, isExplosive: true, expRadius: 150 * devicePixelRatio, expDamage: 200},
+        
+        // НОВИ: КУТИЈА СО СНАБДУВАЊЕ
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"crate", radius:crateR, img:supplyCrateImg, w:crateW, h:crateH, hp:50, maxHp:50, isDestroyable: true},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"crate", radius:crateR, img:supplyCrateImg, w:crateW, h:crateH, hp:50, maxHp:50, isDestroyable: true},
+        {x:rand(0, worldWidth), y:rand(0, worldHeight), type:"crate", radius:crateR, img:supplyCrateImg, w:crateW, h:crateH, hp:50, maxHp:50, isDestroyable: true},
+
+    ];
+}
+
+function togglePause(){if(!running)return;paused=!paused;pauseBtn.textContent=paused?"Resume":"Pause";if(!paused){lastTime=performance.now();requestAnimationFrame(gameLoop);}}
+function restartGame(){startGame();}
+
+// --- Camera update ---
+function updateCamera(){
+  camX = player.x - canvas.width/2;
+  camY = player.y - canvas.height/2;
+  camX = Math.max(0, Math.min(worldWidth - canvas.width, camX));
+  camY = Math.max(0, Math.min(worldHeight - canvas.height, camY));
+}
+
+// --- Spawn functions (Не се менуваат) ---
+function spawnZombie(){
+  const rType=Math.random();
+  let type = rType<0.4?"fast": rType<0.8?"slow":"exploding";
+  const side=Math.floor(rand(0,4));
+  let x,y;
+  if(side===0){x=rand(0,worldWidth);y=-50*devicePixelRatio;}
+  else if(side===1){x=worldWidth+50*devicePixelRatio;y=rand(0,worldHeight);}
+  else if(side===2){x=rand(0,worldWidth);y=worldHeight+50*devicePixelRatio;}
+  else{x=-50*devicePixelRatio;y=rand(0,worldHeight);}
+  let speed = type==="fast"?rand(90,160):rand(40,80); speed+=level*5;
+  let hp = type==="fast"?rand(15,25):rand(30,50); if(type==="exploding") hp = 20 + level*3;
+  let size = rand(16,28)*devicePixelRatio;
+  zombies.push({x,y,speed,hp,maxHp:hp,radius:size,type});
+}
+
+function spawnBoss(){
+  if(Math.random()<0.02){
+    const x=rand(100,worldWidth-100); const y=-100; const speed=50+level*5;
+    const hp=400+level*50; const size=80*devicePixelRatio;
+    zombies.push({x,y,speed,hp,maxHp:hp,radius:size,type:"boss",isBoss:true});
+  }
+}
+
+function spawnPowerUp(x, y){powerUps.push({x:x,y:y,type:Math.random()<0.5?"heal":"speed",radius:12*devicePixelRatio,duration:5000,created:performance.now()});}
+
+function dropWeapon(x,y){
+  const types = ["ak","pistol","bazuka"];
+  const type = types[Math.floor(rand(0,types.length))];
+  let img = type==="ak"?akImg: type==="pistol"?pistolImg:bazukaImg;
+  weapons.push({x,y,type,img,radius:20*devicePixelRatio});
+}
+
+// --- Shooting (Само за играчот) ---
+function shootToward(x,y, shooterX, shooterY, damage, isPet = false){
+  if(isPet) return; // Кучето не пука
+  const a=Math.atan2(y-shooterY,x-shooterX);
+  const s=player.weapon.speed;
+  const vx=Math.cos(a)*s; const vy=Math.sin(a)*s;
+  // Додадено: Проверка дали е базука за експлозија
+  const isBazooka = player.weapon.type === "bazuka";
+
+  bullets.push({
+      x: shooterX,
+      y: shooterY,
+      vx,
+      vy,
+      radius: 5*devicePixelRatio,
+      life: 2000,
+      created: performance.now(),
+      damage: damage,
+      isPetBullet: false,
+      // Додадено: својства за експлозија
+      isExplosive: isBazooka,
+      explosionRadius: isBazooka ? 80 * devicePixelRatio : 0,
+      // НОВО: Тип на експлозија (за да може да се користи и за кола)
+      expType: isBazooka ? "bullet" : "none"
+  });
+  shootSound.play();
+}
+
+// --- Collision ---
+function circleCollision(a,b){const dx=a.x-b.x,dy=a.y-b.y,r=a.radius+b.radius;return dx*dx+dy*dy<=r*r;}
+function gameOver(){running=false;overlay.classList.remove("hidden");overlayTitle.textContent="Game Over";overlayMsg.textContent=`Score: ${score} — Level: ${level}`;if(score>highscore){highscore=score;localStorage.setItem("zombieHighscore",highscore);highscoreEl.textContent=highscore;}}
+
+// --- Draw helper ---
+function drawCircle(x,y,r,fill,strokeColor,lw=2*devicePixelRatio){ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();if(strokeColor){ctx.lineWidth=lw;ctx.strokeStyle=strokeColor;ctx.stroke();}}
+
+// --- НОВА ФУНКЦИЈА: ЦРТАЊЕ НА МИНИ-КАРТА ---
+function drawMinimap() {
+    // ... (истата функција) ...
+    const mmSize = 120 * devicePixelRatio; // Големина на мини-картата
+    const mmPadding = 20 * devicePixelRatio; // Растојание од работ
+    const mmX = canvas.width - mmSize - mmPadding; // Горно десно X
+    const mmY = mmPadding; // Горно десно Y
+    const scale = mmSize / worldWidth; // Скала: колку од светот се вклопува во картата
+
+    // 1. Цртање на позадината и рамката
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
+    ctx.fillRect(mmX, mmY, mmSize, mmSize);
+    ctx.strokeStyle = "#e6eef8";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.strokeRect(mmX, mmY, mmSize, mmSize);
+
+    // Функција за конвертирање на координати од свет во мини-карта
+    function worldToMinimap(entityX, entityY) {
+        const mapX = mmX + entityX * scale;
+        const mapY = mmY + entityY * scale;
+        return { mapX, mapY };
+    }
+
+    // 2. Цртање на играчот (секогаш во центар на картата)
+    const { mapX: playerMapX, mapY: playerMapY } = worldToMinimap(player.x, player.y);
+    drawCircle(playerMapX, playerMapY, 4 * devicePixelRatio, player.color);
+
+    // 3. Цртање на зомбињата
+    zombies.forEach(z => {
+        const { mapX, mapY } = worldToMinimap(z.x, z.y);
+        // Само цртај зомбиња кои се внатре во границите
+        if (mapX >= mmX && mapX <= mmX + mmSize && mapY >= mmY && mapY <= mmY + mmSize) {
+            drawCircle(mapX, mapY, 2 * devicePixelRatio, "#ff6b6b"); // Црвена боја за зомби
+        }
+    });
+
+    // 4. Цртање на Power-Ups и Оружја
+    powerUps.forEach(p => {
+        const { mapX, mapY } = worldToMinimap(p.x, p.y);
+        if (mapX >= mmX && mapX <= mmX + mmSize && mapY >= mmY && mapY <= mmY + mmSize) {
+            drawCircle(mapX, mapY, 2 * devicePixelRatio, "#10b981"); // Зелена/Сина за Power-Up
+        }
+    });
+
+    weapons.forEach(w => {
+        const { mapX, mapY } = worldToMinimap(w.x, w.y);
+        if (mapX >= mmX && mapX <= mmX + mmSize && mapY >= mmY && mapY <= mmY + mmSize) {
+            drawCircle(mapX, mapY, 3 * devicePixelRatio, "#ffd166"); // Жолта за Оружје
+        }
+    });
+}
+// --- КРАЈ НА drawMinimap ---
+
+
+// --- Render ---
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // 1. Цртање на тревата како плочки (tiling) - ПРВ СЛОЈ
+  const tileSize = grassTileSize;
+  const startX = Math.floor(camX / tileSize) * tileSize;
+  const startY = Math.floor(camY / tileSize) * tileSize;
+
+  for (let x = startX; x < camX + canvas.width + tileSize; x += tileSize) {
+    for (let y = startY; y < camY + canvas.height + tileSize; y += tileSize) {
+      if (x < worldWidth && y < worldHeight && grassImg) {
+        ctx.drawImage(grassImg, x - camX, y - camY, tileSize, tileSize);
+      }
+    }
+  }
+
+  // 2. Цртање на градиент/сенки - ВТОР СЛОЈ
+  const g=ctx.createLinearGradient(0,0,canvas.width,canvas.height);
+  g.addColorStop(0,"rgba(2,6,23,0.0)"); g.addColorStop(1,"rgba(0,0,0,0.15)");
+  ctx.fillStyle=g; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+// 3. Цртање на фиксните објекти (Props)
+props.forEach(p => {
+    if (p.img) {
+        ctx.drawImage(p.img, p.x - p.w/2 - camX, p.y - p.h/2 - camY, p.w, p.h);
+    }
+
+    // Цртање на HP бар за уништливи објекти
+    if(p.isDestroyable || p.isExplosive){
+        const barW = p.w * 0.8;
+        const barH = 6 * devicePixelRatio;
+        const barX = p.x - barW/2 - camX;
+        const barY = p.y - p.h/2 - barH - 4 * devicePixelRatio - camY;
+
+        ctx.fillStyle="rgba(0,0,0,0.6)";
+        ctx.fillRect(barX, barY, barW, barH);
+        ctx.fillStyle="#ff6b6b"; // Црвена боја за објекти
+        ctx.fillRect(barX, barY, barW * (p.hp / p.maxHp), barH);
+    }
+});
+
+
+  bullets.forEach(b => {
+    // Сите куршуми се од играчот
+    drawCircle(b.x - camX, b.y - camY, b.radius, "#ffd166");
+  });
+  weapons.forEach(w=>{if(w.img)ctx.drawImage(w.img,w.x-w.radius-camX,w.y-w.radius-camY,w.radius*2,w.radius*2)});
+  zombies.forEach(z=>{
+    const w=z.radius*2.5,h=z.radius*2.5;
+    const drawX = z.x-camX-w/2; const drawY = z.y-camY-h/2;
+    if(z.isBoss && bossImg) ctx.drawImage(bossImg,drawX,drawY,w,h); else if(zombieImg) ctx.drawImage(zombieImg,drawX,drawY,w,h);
+    ctx.fillStyle="rgba(0,0,0,0.6)";
+    ctx.fillRect(z.x-w/2-camX,z.y-z.radius-12*devicePixelRatio-camY,w,6*devicePixelRatio);
+    ctx.fillStyle="#10b981";
+    ctx.fillRect(z.x-w/2-camX,z.y-z.radius-12*devicePixelRatio-camY,w*(z.hp/z.maxHp),6*devicePixelRatio);
+  });
+  powerUps.forEach(p=>drawCircle(p.x-camX,p.y-camY,p.radius,p.type==="heal"?"#10b981":"#06b6d4"));
+
+// --- ЦРТАЊЕ НА КУЧЕТО ---
+if (pet.active && petImg) {
+    const petW = pet.radius * 2.5;
+    const petH = pet.radius * 2.5;
+    ctx.drawImage(petImg, pet.x - petW/2 - camX, pet.y - petH/2 - camY, petW, petH);
+}
+// -----------------------------
+
+  const pw=player.radius*3.5,ph=player.radius*3.5;
+  if(playerImg) ctx.drawImage(playerImg,player.x-pw/2-camX,player.y-ph/2-camY,pw,ph);
+
+  // --- ЦРТАЊЕ НА ЕКСПЛОЗИИ ---
+  explosions.forEach(exp => {
+      if (explosionImg) {
+          ctx.drawImage(explosionImg, exp.x - exp.size / 2 - camX, exp.y - exp.size / 2 - camY, exp.size, exp.size);
+      }
+  });
+  // ---------------------------
+
+  ctx.fillStyle="#e6eef8";
+  ctx.font=`${16*devicePixelRatio}px sans-serif`;
+  ctx.textAlign="left";
+  ctx.fillText(`Weapon: ${player.weapon.type}`, 20*devicePixelRatio, 30*devicePixelRatio);
+
+  // --- ПОВИК НА МИНИ-КАРТАТА ---
+  drawMinimap();
+}
+
+// --- Game loop ---
+function gameLoop(now){
+  if(!running||paused)return;
+  const dt=Math.min(40,now-lastTime); lastTime=now;
+  const delta=dt/1000; elapsedSinceStart+=dt;
+  const newLevel=Math.floor(elapsedSinceStart/20000)+1;
+  if(newLevel>level){level=newLevel;levelEl.textContent=level;spawnInterval=Math.max(450,spawnInterval-100);}
+
+  let mx=0,my=0;
+  if(keys.ArrowUp||keys.KeyW) my-=1;
+  if(keys.ArrowDown||keys.KeyS) my+=1;
+  if(keys.ArrowLeft||keys.KeyA) mx-=1;
+  if(keys.ArrowRight||keys.KeyD) mx+=1;
+  const len=Math.hypot(mx,my); if(len>0){player.x+=(mx/len)*player.speed*delta;player.y+=(my/len)*player.speed*delta;}
+  player.x=Math.max(player.radius,Math.min(worldWidth-player.radius,player.x));
+  player.y=Math.max(player.radius,Math.min(worldHeight-player.radius,player.y));
+
+  updateCamera();
+
+  spawnTimer+=dt;if(spawnTimer>=spawnInterval){spawnTimer=0;spawnZombie();spawnBoss(); if(Math.random()<0.1)spawnPowerUp(rand(50,worldWidth-50),rand(50,worldHeight-50));}
+
+  const nowMs=performance.now();bullets=bullets.filter(b=>nowMs-b.created<=b.life);
+  bullets.forEach(b=>{b.x+=b.vx*delta;b.y+=b.vy*delta;});
+  
+    // --- НОВА ФУНКЦИЈА ЗА СУДИР (Props) ---
+    function handleCollision(entity) {
+        props.forEach(p => {
+            if (circleCollision(entity, p)) {
+                // Пресметај го векторот за туркање
+                const dx = entity.x - p.x;
+                const dy = entity.y - p.y;
+                const dist = Math.hypot(dx, dy);
+                const overlap = (entity.radius + p.radius) - dist;
+
+                if (overlap > 0) {
+                    const angle = Math.atan2(dy, dx);
+                    entity.x += Math.cos(angle) * overlap;
+                    entity.y += Math.sin(angle) * overlap;
+                }
+            }
+        });
+    }
+
+    // Судир на играчот и кучето со објекти
+    handleCollision(player);
+    handleCollision(pet);
+
+  // --- ДВИЖЕЊЕ И НАПАД НА КУЧЕТО ---
+
+    // Најди го најблиското зомби
+    let closestZombie = null;
+    let minDist = Infinity;
+    zombies.forEach(z => {
+        const zDist = Math.hypot(pet.x - z.x, pet.y - z.y);
+        if (zDist < minDist) {
+            minDist = zDist;
+            closestZombie = z;
+        }
+    });
+
+    // 1. Движење на кучето
+    if (closestZombie && minDist < 450 * devicePixelRatio) { // Кучето напаѓа во радиус од 450
+        // Движи се кон зомбито
+        const a = Math.atan2(closestZombie.y - pet.y, closestZombie.x - pet.x);
+        pet.x += Math.cos(a) * pet.speed * delta;
+        pet.y += Math.sin(a) * pet.speed * delta;
+    } else {
+        // Следи го играчот
+        const followDistance = 60 * devicePixelRatio;
+        const dx = player.x - pet.x;
+        const dy = player.y - pet.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist > followDistance) {
+            const a = Math.atan2(dy, dx);
+            pet.x += Math.cos(a) * pet.speed * delta;
+            pet.y += Math.sin(a) * pet.speed * delta;
+        }
+    }
+
+
+    // 2. Напад на кучето (Гризење)
+    pet.attackTimer += dt;
+    if (pet.attackTimer >= pet.attackInterval) {
+        
+        // Провери судир со зомби (Гризење)
+        for(let i=zombies.length-1;i>=0;i--){
+            const z=zombies[i];
+            const attackPet = {...pet, radius: pet.radius + 5*devicePixelRatio }; 
+
+            if(circleCollision(attackPet, z)){
+                z.hp -= pet.damage;
+                pet.attackTimer = 0;
+                biteSound.play(); 
+
+                const a=Math.atan2(z.y-pet.y,z.x-pet.x); 
+                z.x+=Math.cos(a)*15*devicePixelRatio;
+                z.y+=Math.sin(a)*15*devicePixelRatio;
+
+                if(z.hp<=0){
+                    score+=Math.floor(10+z.maxHp/6); 
+                    scoreEl.textContent=score;
+                    if(z.isBoss||Math.random()<0.2)dropWeapon(z.x,z.y);
+                    zombies.splice(i,1);
+                }
+                break;
+            }
+        }
+        pet.attackTimer = 0;
+    }
+// -----------------------------------------------------------------
+
+
+  // Поместување и судир на зомби
+  zombies.forEach(z=>{
+        const a=Math.atan2(player.y-z.y,player.x-z.x);
+        z.x+=Math.cos(a)*z.speed*delta;
+        z.y+=Math.sin(a)*z.speed*delta;
+
+        // Судир на зомби со објекти
+        handleCollision(z);
+    });
+
+  // 1. bullets hit props (НОВА ЛОГИКА)
+  for(let j=bullets.length-1;j>=0;j--){
+      const b=bullets[j];
+      let hitProp = false;
+
+      for(let i=props.length-1;i>=0;i--){
+          const p=props[i];
+          if((p.isDestroyable || p.isExplosive) && circleCollision(b,p)){
+              p.hp -= b.damage;
+              bullets.splice(j,1); // Куршумот е уништен
+              hitProp = true;
+
+              // Логика за експлозија на куршум
+              if (b.isExplosive) {
+                  explosionSound.play();
+                  const expCenter = { x: b.x, y: b.y, radius: b.explosionRadius };
+                  applyExplosionDamage(expCenter, b.damage / 2); // AoE штета
+                  // <--- ДОДАДЕНО: Визуелна експлозија од базука куршум
+                  explosions.push({
+                      x: b.x,
+                      y: b.y,
+                      size: b.explosionRadius * 2,
+                      created: performance.now(),
+                      duration: 500
+                  });
+              }
+
+              // Логика за уништување на објектот
+              if(p.hp <= 0){
+                  if(p.isExplosive){
+                      // Експлозија на колата
+                      explosionSound.play();
+                      const expCenter = { x: p.x, y: p.y, radius: p.expRadius };
+                      applyExplosionDamage(expCenter, p.expDamage); // Поголема штета од колата
+
+                      // <--- ДОДАДЕНО: Визуелна експлозија од уништена кола
+                      explosions.push({
+                          x: p.x,
+                          y: p.y,
+                          size: p.expRadius * 2,
+                          created: performance.now(),
+                          duration: 500
+                      });
+
+                  } else if (p.type === "crate") {
+                      // Паѓање на награда од кутијата
+                      if(Math.random() < 0.5){
+                          spawnPowerUp(p.x, p.y);
+                      } else {
+                          dropWeapon(p.x, p.y);
+                      }
+                  }
+                  props.splice(i,1); // Објектот е уништен
+              }
+              break; // Погодил објект, не проверувај други
+          }
+      }
+
+      // Ако куршумот не погодил објект, провери за зомби (логиката останува иста)
+      if(!hitProp){
+          // ... (логиката за куршум -> зомби е преместена подолу за да се избегнат конфликти) ...
+      }
+  }
+
+
+  // 2. bullets hit zombies (АЖУРИРАНА ЛОГИКА)
+  for(let j=bullets.length-1;j>=0;j--){
+      const b=bullets[j];
+      for(let i=zombies.length-1;i>=0;i--){
+          const z=zombies[i];
+          if(circleCollision(z,b)){
+              z.hp-=b.damage; 
+              bullets.splice(j,1); 
+              hitSound.play();
+              
+              // --- ЛОГИКА ЗА ЕКСПЛОЗИЈА НА КУРШУМ ---
+              if (b.isExplosive) {
+                  explosionSound.play();
+                  const expCenter = { x: b.x, y: b.y, radius: b.explosionRadius };
+                  applyExplosionDamage(expCenter, b.damage / 2); // AoE штета
+                  // <--- ДОДАДЕНО: Визуелна експлозија од базука куршум
+                  explosions.push({
+                      x: b.x,
+                      y: b.y,
+                      size: b.explosionRadius * 2,
+                      created: performance.now(),
+                      duration: 500
+                  });
+              }
+              break;
+          }
+      }
+  }
+
+  // --- НОВА ФУНКЦИЈА: АПЛИЦИРАЊЕ НА ЕКСПЛОЗИВНА ШТЕТА ---
+  function applyExplosionDamage(explosionCenter, damage) {
+      // Нанеси AoE штета на зомбињата
+      zombies.forEach(targetZ => {
+          const dist = Math.hypot(explosionCenter.x - targetZ.x, explosionCenter.y - targetZ.y);
+          if (dist <= explosionCenter.radius) {
+              targetZ.hp -= damage;
+          }
+      });
+      // Нанеси AoE штета на играчот
+      const playerDist = Math.hypot(explosionCenter.x - player.x, explosionCenter.y - player.y);
+      if (playerDist <= explosionCenter.radius) {
+          player.hp -= damage / 3; // Помала штета на играчот од експлозии
+          hpEl.textContent=player.hp;
+          if(player.hp <= 0){player.hp=0; hpEl.textContent=0; gameOver(); return;}
+      }
+      // Нанеси AoE штета на објектите (само за експлозивни објекти/базука)
+      props.forEach(p => {
+          if (p.isDestroyable || p.isExplosive) {
+              const propDist = Math.hypot(explosionCenter.x - p.x, explosionCenter.y - p.y);
+              if (propDist <= explosionCenter.radius) {
+                  p.hp -= damage / 2; // Половина штета на објекти
+              }
+          }
+      });
+      // Повторно исчисти ги објектите по експлозијата (јамката подолу)
+  }
+  // -----------------------------------------------------------------
+
+  // --- Чистење на зомбињата и објектите по судирите ---
+  let initialZombieCount = zombies.length;
+  zombies = zombies.filter(z => {
+      if (z.hp > 0) return true;
+      // Zombie died
+      score+=Math.floor(10+z.maxHp/6); 
+      if(z.isBoss||Math.random()<0.2)dropWeapon(z.x,z.y);
+      return false;
+  });
+  scoreEl.textContent = score;
+
+  props = props.filter(p => {
+      if (p.hp > 0) return true;
+      
+      // Prop died (ова веќе е решено во логиката за куршум, но може да биде повикано и од AoE)
+      if (p.isExplosive) {
+          // Ако експлодира од AoE, веќе е сработено. Ова е само за заштита.
+          return false;
+      } else if (p.type === "crate") {
+          if(Math.random() < 0.5){ spawnPowerUp(p.x, p.y); } else { dropWeapon(p.x, p.y); }
+      }
+      return false;
+  });
+  // ----------------------------------------------------
+
+
+  // collect powerUps
+  for(let i=powerUps.length-1;i>=0;i--){const p=powerUps[i];if(circleCollision(p,player)){if(p.type==="heal"){player.hp=Math.min(player.hp+30,100); hpEl.textContent=player.hp;} else if(p.type==="speed"){player.speed+=120; setTimeout(()=>player.speed-=120,3000);} powerSound.play(); powerUps.splice(i,1);}}
+
+  // collect weapons
+  for(let i=weapons.length-1;i>=0;i--){const w=weapons[i];if(circleCollision(w,player)){player.weapon.type=w.type;if(w.type==="ak"){player.weapon.damage=25;player.weapon.speed=800;}else if(w.type==="pistol"){player.weapon.damage=15;player.weapon.speed=650;}else if(w.type==="bazuka"){player.weapon.damage=50;player.weapon.speed=500;}score+=50; weapons.splice(i,1);}}
+
+  // zombies collide with player
+  for(let i=zombies.length-1;i>=0;i--){const z=zombies[i];if(circleCollision(z,player)){const dmg=Math.floor(6+level*1.5); player.hp-=dmg; hpEl.textContent=player.hp; const a=Math.atan2(player.y-z.y,player.x-z.x); player.x+=Math.cos(a)*18*devicePixelRatio; player.y+=Math.sin(a)*18*devicePixelRatio; z.hp-=8; if(z.hp<=0){score+=Math.floor(8+z.maxHp/7); scoreEl.textContent=score; zombies.splice(i,1);} if(player.hp<=0){player.hp=0; hpEl.textContent=0; gameOver(); return;}}}
+
+  // АЖУРИРАЊЕ И ЧИСТЕЊЕ НА ЕКСПЛОЗИИ
+  explosions = explosions.filter(exp => nowMs - exp.created <= exp.duration); // <--- ДОДАДЕНО
+
+  render(); requestAnimationFrame(gameLoop);
+}
+
+// --- Event listeners ---
+window.addEventListener("keydown",e=>{keys[e.code]=true;if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code))e.preventDefault();});
+window.addEventListener("keyup",e=>{keys[e.code]=false;});
+canvas.addEventListener("mousemove",e=>{const r=canvas.getBoundingClientRect();pointer.x=(e.clientX-r.left)*(canvas.width/r.width);pointer.y=(e.clientY-r.top)*(canvas.height/r.height);});
+// Сега shootToward зема повеќе аргументи
+canvas.addEventListener("mousedown",e=>{shootToward(pointer.x+camX,pointer.y+camY, player.x, player.y, player.weapon.damage, false);});
+startBtn.addEventListener("click",()=>{if(!running)startGame();});
+pauseBtn.addEventListener("click",()=>togglePause());
+restartBtn.addEventListener("click",()=>restartGame());
+overlayRestart.addEventListener("click",()=>startGame());
+
+function init(){
+    assignImages();
+    player.x=canvas.width/2;
+    player.y=canvas.height/2;
+
+    // Првично цртање на "Press Start"
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle="#e6eef8";
+    ctx.font=`${32*devicePixelRatio}px sans-serif`;
+    ctx.textAlign="center";
+    ctx.fillText("Press Start",canvas.width/2,canvas.height/2);
+}
+
+// Стартувај го вчитувањето на сликите кога ќе се вчита HTML документот
+loadAssets(init);
+</script>
+</body>
+</html>
